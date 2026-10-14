@@ -54,11 +54,18 @@ enum Chrome {
 /// non-activating panel with rounded corners that hangs under the item, like
 /// the system's own menu bar extras. Non-activating so opening it never takes
 /// focus from the app you're working in.
+///
+/// On macOS 27 and later, clicks on the item arrive as an expanded-interface
+/// session (`NSStatusItemExpandedInterfaceDelegate`): that is the only way the
+/// menu bar draws the item's highlight now, as `button.highlight(_:)` no longer
+/// shows it. Earlier systems use the button's target/action.
 @MainActor
 final class StatusPanel: NSObject, NSWindowDelegate {
     let statusItem: NSStatusItem
     /// Called just before the panel appears, e.g. to refresh data.
     var onOpen: (() -> Void)?
+    /// Called just after the panel closes, e.g. to pause animations.
+    var onClose: (() -> Void)?
 
     private let panel: KeyablePanel
     private var clickMonitor: Any?
@@ -80,9 +87,14 @@ final class StatusPanel: NSObject, NSWindowDelegate {
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
         panel.delegate = self
+        panel.onCancel = { [weak self] in self?.close() }
 
-        statusItem.button?.target = self
-        statusItem.button?.action = #selector(toggle)
+        if #available(macOS 27, *) {
+            statusItem.expandedInterfaceDelegate = self
+        } else {
+            statusItem.button?.target = self
+            statusItem.button?.action = #selector(toggle)
+        }
     }
 
     var isShown: Bool { panel.isVisible }
@@ -97,24 +109,40 @@ final class StatusPanel: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Opens the panel from code. On macOS 27 a click on the item opens it
+    /// through the expanded-interface session instead, which also highlights the item.
     func show() {
+        present()
+    }
+
+    func close() {
+        if #available(macOS 27, *), let session = statusItem.expandedInterfaceSession {
+            // Ends the menu bar's session; it then calls statusItemDidEndExpandedInterfaceSession.
+            session.cancel()
+        }
+        dismiss()
+    }
+
+    private func present() {
+        guard !panel.isVisible else { return }
         onOpen?()
         panel.contentViewController?.view.layoutSubtreeIfNeeded()
         reposition()
         panel.makeKeyAndOrderFront(nil)
-        statusItem.button?.highlight(true)
+        if #unavailable(macOS 27) { statusItem.button?.highlight(true) }
         clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             MainActor.assumeIsolated { self?.close() }
         }
     }
 
-    func close() {
+    private func dismiss() {
         guard panel.isVisible else { return }
         panel.orderOut(nil)
         closedAt = Date()
-        statusItem.button?.highlight(false)
+        if #unavailable(macOS 27) { statusItem.button?.highlight(false) }
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
         clickMonitor = nil
+        onClose?()
     }
 
     /// Hang the panel under the status item, kept on screen; the top edge
@@ -138,14 +166,33 @@ final class StatusPanel: NSObject, NSWindowDelegate {
     }
 }
 
+@available(macOS 27, *)
+extension StatusPanel: @preconcurrency NSStatusItemExpandedInterfaceDelegate {
+    func statusItem(_ statusItem: NSStatusItem, didBegin expandedInterfaceSession: NSStatusItemExpandedInterfaceSession) {
+        if panel.isVisible {
+            // Opened from code, so this click on the item means close.
+            close()
+        } else {
+            present()
+        }
+    }
+
+    func statusItemDidEndExpandedInterfaceSession(_ statusItem: NSStatusItem, animated: Bool) {
+        dismiss()
+    }
+}
+
 /// Borderless panels can't become key by default, which text fields and
 /// keyboard shortcuts need. Accessory apps also have no Edit menu, so the
 /// standard editing shortcuts are routed by hand.
 private final class KeyablePanel: NSPanel {
+    /// Esc. The owner closes the panel so it can tidy up after it.
+    var onCancel: (() -> Void)?
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    override func cancelOperation(_ sender: Any?) { orderOut(sender); resignKey() }
+    override func cancelOperation(_ sender: Any?) { onCancel?() }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
