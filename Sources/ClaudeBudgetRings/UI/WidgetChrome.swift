@@ -126,7 +126,13 @@ final class StatusPanel: NSObject, NSWindowDelegate {
     private func present() {
         guard !panel.isVisible else { return }
         onOpen?()
-        panel.contentViewController?.view.layoutSubtreeIfNeeded()
+        if let view = panel.contentViewController?.view {
+            view.layoutSubtreeIfNeeded()
+            // The window doesn't always take the hosting controller's preferred
+            // size by itself, and then opens at 0×0. Apply it here.
+            let preferred = panel.contentViewController!.preferredContentSize
+            if preferred.width > 0, preferred.height > 0, panel.frame.size != preferred { panel.setContentSize(preferred) }
+        }
         reposition()
         panel.makeKeyAndOrderFront(nil)
         if #unavailable(macOS 27) { statusItem.button?.highlight(true) }
