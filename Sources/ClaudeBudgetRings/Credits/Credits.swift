@@ -1,10 +1,10 @@
 import Foundation
 import os
 
-/// Prepaid API accounts whose balance (or spend) the panel can show. Each is
-/// opt-in: it appears once you save a key for it.
+/// Prepaid API accounts whose balance the panel can show. Each is opt-in: it
+/// appears once you save a key for it, or for OpenAI, sign in.
 enum CreditProvider: String, CaseIterable, Identifiable, Sendable {
-    case openAI, kimi, deepSeek
+    case openAI, kimi, deepSeek, mistral
 
     var id: String { rawValue }
 
@@ -13,12 +13,27 @@ enum CreditProvider: String, CaseIterable, Identifiable, Sendable {
         case .openAI: return "OpenAI (Codex)"
         case .kimi: return "Kimi"
         case .deepSeek: return "DeepSeek"
+        case .mistral: return "Mistral"
         }
     }
 
+    /// OpenAI and Mistral keys can't read the balance, so these sign in on the web instead.
+    @MainActor var webBalance: WebBalance? {
+        switch self {
+        case .openAI: return .openAI
+        case .mistral: return .mistral
+        case .kimi, .deepSeek: return nil
+        }
+    }
+
+    var usesWebSignIn: Bool { self == .openAI || self == .mistral }
+
+    /// Set once a web sign-in has read a balance.
+    var signedInDefaultsKey: String { "credits.\(rawValue).signedIn" }
+
     var keyPlaceholder: String {
         switch self {
-        case .openAI: return "Admin key (sk-admin-…)"
+        case .openAI, .mistral: return ""
         case .kimi: return "API key (platform.kimi.ai)"
         case .deepSeek: return "API key"
         }
@@ -31,20 +46,21 @@ enum CreditProvider: String, CaseIterable, Identifiable, Sendable {
 
 /// One provider's latest numbers, already phrased for display.
 struct CreditReading: Equatable, Sendable {
-    /// The big number: a balance, or for OpenAI this month's spend.
+    /// The big number: the balance left.
     let headline: String
     let detail: String
     /// Balance gone (or nearly): shown in orange.
     let isLow: Bool
 }
 
-enum CreditFetchError: Error, CustomStringConvertible {
-    case rejectedKey, needsAdminKey, http(Int), unexpectedFormat
+enum CreditFetchError: Error, Equatable, CustomStringConvertible {
+    case rejectedKey, signedOut, timedOut, http(Int), unexpectedFormat
 
     var description: String {
         switch self {
         case .rejectedKey: return "Key rejected. Check it's still valid."
-        case .needsAdminKey: return "Needs an admin key (sk-admin-…) from platform.openai.com → Admin keys."
+        case .signedOut: return "Signed out. Sign in again in Settings."
+        case .timedOut: return "The billing page took too long to load. Try again later."
         case .http(let code): return "The service answered \(code). Try again later."
         case .unexpectedFormat: return "The service changed its response format."
         }
@@ -53,13 +69,17 @@ enum CreditFetchError: Error, CustomStringConvertible {
 
 enum CreditsAPI {
     static func fetch(_ provider: CreditProvider, key: String) async throws -> CreditReading {
-        // The costs endpoint only accepts organisation admin keys.
-        if provider == .openAI && !key.hasPrefix("sk-admin-") { throw CreditFetchError.needsAdminKey }
         switch provider {
         case .deepSeek: return try await deepSeek(key)
         case .kimi: return try await kimi(key)
-        case .openAI: return try await openAI(key)
+        case .openAI: return try openAI(creditGrants: await WebBalance.openAI.fetch())
+        case .mistral: return try mistral(credits: await WebBalance.mistral.fetch())
         }
+    }
+
+    /// Parses a web balance response; the sign-in window and `--web-balance` use it.
+    static func fetchParsed(_ provider: CreditProvider, data: Data) throws -> CreditReading {
+        provider == .openAI ? try openAI(creditGrants: data) : try mistral(credits: data)
     }
 
     // GET https://api.deepseek.com/user/balance
@@ -108,44 +128,63 @@ enum CreditsAPI {
             isLow: b.available_balance < 1)
     }
 
-    // OpenAI has no balance endpoint for API keys; the Costs API (admin keys
-    // only) gives spend, so show this month's spend instead.
-    // GET https://api.openai.com/v1/organization/costs?start_time=…&bucket_width=1d&limit=31
-    private static func openAI(_ key: String) async throws -> CreditReading {
-        struct Page: Decodable {
-            struct Bucket: Decodable {
-                struct Result: Decodable {
-                    struct Amount: Decodable { let value: Double; let currency: String }
-                    let amount: Amount?
+    // The billing page's own request, read through the web session (see WebBalanceSource.openAI):
+    // GET https://api.openai.com/v1/dashboard/billing/credit_grants
+    // {"object":"credit_summary","total_granted":50,"total_used":33.77,"total_available":16.23,
+    //  "total_paid_available":16.23,"grants":{"object":"list","data":[{"grant_amount":20,
+    //  "used_amount":3.77,"effective_at":1791590400,"expires_at":1825027200,…}]}}
+    static func openAI(creditGrants data: Data) throws -> CreditReading {
+        struct Response: Decodable {
+            struct Grants: Decodable {
+                struct Grant: Decodable {
+                    let grant_amount: Double
+                    let used_amount: Double
+                    let expires_at: Double?
                 }
-                let results: [Result]
+                let data: [Grant]
             }
-            let data: [Bucket]
-            let has_more: Bool?
-            let next_page: String?
+            let total_granted: Double
+            let total_used: Double
+            let total_available: Double
+            let grants: Grants?
         }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: Date()))!
-        var total = 0.0, currency = "usd"
-        var page: String?
-        for _ in 0..<5 {
-            var url = "https://api.openai.com/v1/organization/costs?start_time=\(Int(monthStart.timeIntervalSince1970))&bucket_width=1d&limit=31"
-            if let page { url += "&page=\(page)" }
-            let p: Page = try await get(url, key: key)
-            for result in p.data.flatMap(\.results) {
-                if let amount = result.amount {
-                    total += amount.value
-                    currency = amount.currency
-                }
-            }
-            guard p.has_more == true, let next = p.next_page else { break }
-            page = next
+        let r: Response
+        do { r = try JSONDecoder().decode(Response.self, from: data) }
+        catch { throw CreditFetchError.unexpectedFormat }
+        var detail = "\(money(r.total_used, "USD")) used of \(money(r.total_granted, "USD")) bought or granted"
+        // The next grant to expire with money left on it.
+        let expiring = r.grants?.data
+            .filter { $0.grant_amount - $0.used_amount > 0.005 }
+            .compactMap(\.expires_at).min()
+        if let expiring {
+            let date = Date(timeIntervalSince1970: expiring).formatted(date: .abbreviated, time: .omitted)
+            detail += " · next credits expire \(date)"
         }
-        let month = monthStart.formatted(.dateTime.month(.wide))
-        return CreditReading(headline: money(total, currency),
-                             detail: "Spent in \(month). OpenAI doesn't share the remaining balance.",
-                             isLow: false)
+        return CreditReading(headline: money(r.total_available, "USD"), detail: detail,
+                             isLow: r.total_available < 1)
+    }
+
+    // The admin console's own request, read through the web session (see WebBalanceSource.mistral):
+    // GET https://admin.mistral.ai/api/billing/credits
+    // {"wallet_amount":10.0,"credit_notes_amount":0.0,"ongoing_usage_balance":0.0,"currency":"EUR",...}
+    // Usage this period isn't taken from the wallet until it's billed, so subtract it.
+    static func mistral(credits data: Data) throws -> CreditReading {
+        struct Response: Decodable {
+            let wallet_amount: Double
+            let credit_notes_amount: Double?
+            let ongoing_usage_balance: Double?
+            let currency: String?
+        }
+        let r: Response
+        do { r = try JSONDecoder().decode(Response.self, from: data) }
+        catch { throw CreditFetchError.unexpectedFormat }
+        let currency = r.currency ?? "EUR"
+        let credit = r.wallet_amount + (r.credit_notes_amount ?? 0)
+        let used = r.ongoing_usage_balance ?? 0
+        let remaining = credit - used
+        return CreditReading(headline: money(remaining, currency),
+                             detail: "\(money(used, currency)) used this period of \(money(credit, currency)) in credit",
+                             isLow: remaining < 1)
     }
 
     private static func get<T: Decodable>(_ url: String, key: String) async throws -> T {
@@ -183,7 +222,15 @@ final class CreditsController: ObservableObject {
     private let log = Logger(subsystem: "com.domkits.claude-budget-rings", category: "credits")
 
     init() {
-        configured = CreditProvider.allCases.filter { $0.keychain.loadString() != nil }
+        // Earlier versions read OpenAI spend with an admin key; the balance doesn't need it.
+        CreditProvider.openAI.keychain.delete()
+        configured = CreditProvider.allCases.filter(isConfigured)
+    }
+
+    private func isConfigured(_ provider: CreditProvider) -> Bool {
+        provider.usesWebSignIn
+            ? UserDefaults.standard.bool(forKey: provider.signedInDefaultsKey)
+            : provider.keychain.loadString() != nil
     }
 
     func start() {
@@ -202,25 +249,48 @@ final class CreditsController: ObservableObject {
         guard !key.isEmpty else { return }
         do {
             try provider.keychain.saveString(key)
-            if !configured.contains(provider) {
-                configured = CreditProvider.allCases.filter { $0 == provider || configured.contains($0) }
-            }
+            didConfigure(provider)
             refresh(only: provider)
         } catch {
             states[provider] = .failed("Couldn't save the key: \(error)")
         }
     }
 
+    /// Opens the provider's web sign-in; the row appears once a balance loads.
+    func signIn(_ provider: CreditProvider) {
+        provider.webBalance?.signIn { [weak self] data in
+            guard let self else { return }
+            UserDefaults.standard.set(true, forKey: provider.signedInDefaultsKey)
+            didConfigure(provider)
+            do {
+                states[provider] = .loaded(try CreditsAPI.fetchParsed(provider, data: data), Date())
+            } catch {
+                states[provider] = .failed((error as? CreditFetchError)?.description ?? "Couldn't read the balance.")
+            }
+        }
+    }
+
     func remove(_ provider: CreditProvider) {
-        provider.keychain.delete()
+        if provider.usesWebSignIn {
+            UserDefaults.standard.removeObject(forKey: provider.signedInDefaultsKey)
+            Task { await provider.webBalance?.signOut() }
+        } else {
+            provider.keychain.delete()
+        }
         configured.removeAll { $0 == provider }
         states[provider] = nil
+    }
+
+    private func didConfigure(_ provider: CreditProvider) {
+        if !configured.contains(provider) {
+            configured = CreditProvider.allCases.filter { $0 == provider || configured.contains($0) }
+        }
     }
 
     func refresh(only provider: CreditProvider? = nil) {
         if provider == nil { lastRefresh = Date() }
         for p in configured where provider == nil || p == provider {
-            guard let key = p.keychain.loadString() else { continue }
+            guard let key = p.usesWebSignIn ? "" : p.keychain.loadString() else { continue }
             if case .loaded = states[p] {} else { states[p] = .loading }
             Task {
                 do {
@@ -228,7 +298,13 @@ final class CreditsController: ObservableObject {
                     states[p] = .loaded(reading, Date())
                 } catch {
                     log.error("\(p.rawValue, privacy: .public) credits failed: \(String(describing: error), privacy: .public)")
-                    states[p] = .failed((error as? CreditFetchError)?.description ?? "Couldn't reach \(p.name).")
+                    let message = (error as? CreditFetchError)?.description ?? "Couldn't reach \(p.name)."
+                    // A slow or dropped refresh keeps the last balance; only signing out clears it.
+                    if case .loaded = states[p], (error as? CreditFetchError) != .signedOut {
+                        log.info("\(p.rawValue, privacy: .public) keeping the last balance")
+                    } else {
+                        states[p] = .failed(message)
+                    }
                 }
             }
         }

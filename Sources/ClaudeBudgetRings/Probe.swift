@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 /// Headless modes for verifying the live endpoint without the GUI.
@@ -5,10 +6,39 @@ import Foundation
 ///   --login         sign in from the terminal (prints URL, reads the code)
 ///   --probe         one authenticated fetch, prints parsed windows and pace
 ///   --probe --raw   also prints the raw JSON body
+///   --web-balance openai|mistral [--raw]
+///                   one hidden balance load, printing each step (run the installed
+///                   app's binary, so it shares the app's sign-in)
 ///
 /// Tokens are never printed. The probe makes exactly one usage request and
 /// refuses to make one with an expired token.
 enum Probe {
+    @MainActor static func webBalance(_ name: String, raw: Bool) {
+        guard let provider = CreditProvider.allCases.first(where: { $0.rawValue.lowercased() == name.lowercased() }),
+              let balance = provider.webBalance
+        else {
+            print("Unknown provider \(name). Use openai or mistral.")
+            exit(2)
+        }
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let start = Date()
+        WebBalance.trace = { print(String(format: "%5.1fs  ", Date().timeIntervalSince(start)) + $0) }
+        Task { @MainActor in
+            do {
+                let data = try await balance.fetch()
+                if raw { print(String(decoding: data, as: UTF8.self)) }
+                let reading = try CreditsAPI.fetchParsed(provider, data: data)
+                print("Balance: \(reading.headline) (\(reading.detail))")
+                exit(0)
+            } catch {
+                print("Failed: \((error as? CreditFetchError)?.description ?? "\(error)")")
+                exit(1)
+            }
+        }
+        app.run()
+    }
+
     static func run(raw: Bool) {
         blocking {
             let keychain = KeychainStore.standard

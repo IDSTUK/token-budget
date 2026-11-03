@@ -209,7 +209,7 @@ struct SettingsView: View {
             PickerRow(title: "Menu bar", selection: $menuBarLayout,
                       options: RingRenderer.MenuBarLayout.allCases.map { ($0.title, $0.rawValue) })
 
-            SectionHeader("API keys")
+            SectionHeader("API credits")
             ForEach(CreditProvider.allCases) { provider in
                 KeyRow(provider: provider, credits: credits)
             }
@@ -275,7 +275,8 @@ private struct CreditRow: View {
 
     private var detail: String {
         switch state {
-        case .loaded(let reading, _): return reading.detail
+        case .loaded(let reading, let at):
+            return "\(reading.detail)\nUpdated \(at.formatted(date: .omitted, time: .shortened))"
         case .failed(let message): return message
         case .loading, nil: return "Checking…"
         }
@@ -291,9 +292,14 @@ private struct KeyRow: View {
         HStack {
             Text(provider.name).frame(width: 110, alignment: .leading)
             if credits.configured.contains(provider) {
-                Text("Saved").foregroundStyle(.secondary)
+                Text(provider.usesWebSignIn ? "Signed in" : "Saved").foregroundStyle(.secondary)
                 Spacer()
-                Button("Remove") { credits.remove(provider) }.controlSize(.small)
+                Button(provider.usesWebSignIn ? "Sign Out" : "Remove") { credits.remove(provider) }.controlSize(.small)
+            } else if provider.usesWebSignIn {
+                Spacer()
+                Button("Sign In…") { credits.signIn(provider) }
+                    .controlSize(.small)
+                    .help("\(provider.name) only shows the balance to a signed-in browser, so sign in to its console here.")
             } else {
                 SecureField(provider.keyPlaceholder, text: $key)
                     .textFieldStyle(.roundedBorder)

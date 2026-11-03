@@ -76,6 +76,8 @@ enum Main {
             Probe.run(raw: args.contains("--raw"))
         } else if let i = args.firstIndex(of: "--preview"), i + 1 < args.count {
             Preview.render(to: URL(fileURLWithPath: args[i + 1]))
+        } else if let i = args.firstIndex(of: "--web-balance"), i + 1 < args.count {
+            Probe.webBalance(args[i + 1], raw: args.contains("--raw"))
         } else if args.contains("--login") {
             Probe.login()
         } else {

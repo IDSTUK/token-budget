@@ -275,3 +275,40 @@ final class ColourAndMiscTests: XCTestCase {
         XCTAssertEqual(Duration.phrase(3 * 86_400 + 4 * 3600), "3d 4h")
     }
 }
+
+final class OpenAICreditTests: XCTestCase {
+    func testBalanceComesFromTotalAvailable() throws {
+        let json = """
+        {"object":"credit_summary","total_granted":50,"total_used":33.77410535,"total_available":16.22589465,
+         "total_paid_available":16.22589465,"grants":{"object":"list","data":[
+           {"object":"credit_grant","id":"g1","grant_amount":30,"used_amount":30,"effective_at":1780000000,"expires_at":1790000000},
+           {"object":"credit_grant","id":"g2","grant_amount":20,"used_amount":3.77410535,"effective_at":1791590400,"expires_at":1825027200}]}}
+        """
+        let r = try CreditsAPI.openAI(creditGrants: Data(json.utf8))
+        XCTAssertEqual(r.headline, CreditsAPI.money(16.22589465, "USD"))
+        XCTAssertFalse(r.isLow)
+        // The spent grant's earlier expiry is ignored.
+        let expiry = Date(timeIntervalSince1970: 1825027200).formatted(date: .abbreviated, time: .omitted)
+        XCTAssertTrue(r.detail.hasSuffix("next credits expire \(expiry)"), r.detail)
+    }
+
+    func testUnexpectedShapeThrows() {
+        XCTAssertThrowsError(try CreditsAPI.openAI(creditGrants: Data(#"{"error":"nope"}"#.utf8)))
+    }
+}
+
+final class MistralCreditTests: XCTestCase {
+    func testRemainingIsWalletPlusCreditNotesLessUsage() throws {
+        let json = """
+        {"wallet_amount":10.0,"credit_notes_amount":2.5,"ongoing_usage_balance":3.25,"currency":"EUR",
+         "minimum_credits_purchase":10.0,"maximum_credits_purchase":25000.0}
+        """
+        let r = try CreditsAPI.mistral(credits: Data(json.utf8))
+        XCTAssertEqual(r.headline, CreditsAPI.money(9.25, "EUR"))
+        XCTAssertFalse(r.isLow)
+    }
+
+    func testUnexpectedShapeThrows() {
+        XCTAssertThrowsError(try CreditsAPI.mistral(credits: Data(#"{"balance":5}"#.utf8)))
+    }
+}
