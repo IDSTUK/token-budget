@@ -54,7 +54,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let paces = WindowKind.displayed.map { controller.pace(for: $0) }
         let items = zip(WindowKind.displayed, paces).map { (label: $0.shortLabel.uppercased(), pace: $1) }
         button.image = RingRenderer.menuBarImage(items: items, stale: controller.isStale)
-        button.toolTip = tooltip(paces)
+        // No toolTip: on macOS 27 it popped up away from the item, over other
+        // apps and the Dock. The panel shows the same figures.
         button.setAccessibilityLabel(tooltip(paces))
     }
 
