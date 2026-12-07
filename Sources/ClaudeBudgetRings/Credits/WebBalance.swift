@@ -206,11 +206,14 @@ final class WebBalance: NSObject {
     }
 
     private func tearDown() {
-        webView?.stopLoading()
-        webView?.navigationDelegate = nil
-        webView?.configuration.userContentController.removeScriptMessageHandler(forName: Self.messageName)
-        webView?.configuration.userContentController.removeScriptMessageHandler(forName: Self.traceName)
+        // Detach first: stopLoading() reports a cancelled navigation to the delegate
+        // before it returns, and that used to re-enter here and free the view mid-call.
+        guard let view = webView else { return }
         webView = nil
+        view.navigationDelegate = nil
+        view.configuration.userContentController.removeScriptMessageHandler(forName: Self.messageName)
+        view.configuration.userContentController.removeScriptMessageHandler(forName: Self.traceName)
+        view.stopLoading()
     }
 }
 
