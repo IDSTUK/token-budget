@@ -20,7 +20,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/ClaudeBudgetRings "$APP/Contents/MacOS/TokenBudget"
 # SwiftPM records SDK 14 in the binary, which gets the older, opaque panel
 # material on macOS 26+. Stamp the real SDK so it matches the other widgets.
-vtool -set-build-version macos 14.0 "$(xcrun --show-sdk-version)" -replace -output "$APP/Contents/MacOS/TokenBudget" "$APP/Contents/MacOS/TokenBudget"
+vtool -set-build-version macos 14.0 "$(xcrun --sdk macosx --show-sdk-version)" -replace -output "$APP/Contents/MacOS/TokenBudget" "$APP/Contents/MacOS/TokenBudget"
 
 # Icon: compile the Icon Composer document (Resources/AppIcon.icon).
 xcrun actool "$PWD/Resources/AppIcon.icon" --compile "$PWD/$APP/Contents/Resources" \
