@@ -1,8 +1,8 @@
 // WidgetChrome — the shared look of every menu bar widget.
 //
-// Canonical copy: OmniWidget/Shared/WidgetChrome.swift. Each app keeps a
-// vendored copy so it builds on its own; run OmniWidget/scripts/sync.sh after
-// editing this file. See OmniWidget/DESIGN.md for the rules these views encode.
+// Canonical copy: Shared/WidgetChrome.swift in the Widgets repo, whose widgets compile it
+// directly. Apps in other repos keep a copy: run scripts/sync.sh there after editing this file.
+// See DESIGN.md in the Widgets repo for the rules these views encode.
 
 import AppKit
 import ServiceManagement
@@ -151,15 +151,24 @@ final class StatusPanel: NSObject, NSWindowDelegate {
         onClose?()
     }
 
-    /// Hang the panel under the status item, kept on screen; the top edge
-    /// stays put as the content grows or shrinks.
+    /// The gap between the bottom of the menu bar and the top of the panel.
+    static let gap: CGFloat = 4
+
+    /// Hang the panel `gap` points under the menu bar, below the status item and kept on screen;
+    /// the top edge stays put as the content grows or shrinks.
+    ///
+    /// Measured from the menu bar, not the item: on macOS 27 an item's window is as tall as its
+    /// content, so its bottom edge sits a different distance above the menu bar's in every app.
     private func reposition() {
         guard let button = statusItem.button, let buttonWindow = button.window else { return }
         let anchor = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
         let visible = (buttonWindow.screen ?? NSScreen.main)?.visibleFrame ?? .zero
+        // The visible frame's top is the menu bar's bottom, unless the menu bar hides itself;
+        // then fall back to the item.
+        let menuBarBottom = min(anchor.minY, visible.maxY)
         let size = panel.frame.size
         let x = min(max(anchor.minX, visible.minX + 6), visible.maxX - size.width - 6)
-        let y = anchor.minY - size.height - 5
+        let y = menuBarBottom - size.height - Self.gap
         panel.setFrameOrigin(NSPoint(x: x, y: y))
     }
 
