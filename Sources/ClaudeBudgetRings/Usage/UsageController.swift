@@ -156,7 +156,7 @@ final class UsageController: ObservableObject {
         let last = lastAttempt ?? snapshot.fetchedAt
 
         // A window rolled over: its utilisation is now stale in a known way.
-        for kind in WindowKind.displayed {
+        for kind in WindowKind.panel {
             if let r = snapshot[kind]?.resetsAt, r <= now, r > last { return max(r.addingTimeInterval(30), last) }
         }
 

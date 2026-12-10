@@ -148,6 +148,31 @@ final class DecodeTests: XCTestCase {
         XCTAssertNil(s[.fiveHour]!.startsAt)
     }
 
+    func testFableWeeklyComesFromScopedLimit() throws {
+        let json = """
+        {
+          "five_hour": { "utilization": 10, "resets_at": "2026-12-10T17:20:00.292619+00:00" },
+          "seven_day": { "utilization": 75, "resets_at": "2026-12-10T19:00:00.292640+00:00" },
+          "seven_day_breakdown": { "window_started_at": "2026-12-03T19:00:00.292640+00:00" },
+          "limits": [
+            { "group": "session", "kind": "session", "percent": 10, "scope": null,
+              "resets_at": "2026-12-10T17:20:00.292619+00:00" },
+            { "group": "weekly", "kind": "weekly_all", "percent": 75, "scope": null,
+              "resets_at": "2026-12-10T19:00:00.292640+00:00" },
+            { "group": "weekly", "kind": "weekly_scoped", "percent": 76, "percent_precise": 75.6,
+              "resets_at": "2026-12-10T19:00:00.292829+00:00",
+              "scope": { "model": { "display_name": "Fable", "id": null }, "surface": null } }
+          ]
+        }
+        """
+        let s = try UsageAPI.decode(Data(json.utf8), fetchedAt: now)
+        XCTAssertEqual(s[.sevenDayFable]?.utilization, 76)
+        let learner = WindowLengthLearner(defaults: UserDefaults(suiteName: "t.\(UUID())")!)
+        let (len, prov) = s[.sevenDayFable]!.length(using: learner)
+        XCTAssertEqual(len, 7 * 86_400, accuracy: 0.001)
+        XCTAssertFalse(prov)
+    }
+
     func testIntegerUtilisationAndZuluDates() throws {
         let json = #"{"five_hour":{"utilization":7,"resets_at":"2026-04-11T07:00:00Z"}}"#
         let s = try UsageAPI.decode(Data(json.utf8), fetchedAt: now)

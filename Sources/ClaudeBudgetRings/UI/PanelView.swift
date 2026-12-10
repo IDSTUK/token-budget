@@ -22,7 +22,8 @@ struct PanelView: View {
         case .signedOut, .awaitingCode:
             SignInView(controller: controller)
         case .signedIn:
-            ForEach(WindowKind.displayed, id: \.self) { kind in
+            ForEach(WindowKind.panel.filter { WindowKind.displayed.contains($0) || controller.snapshot?[$0] != nil },
+                    id: \.self) { kind in
                 WindowBar(kind: kind, pace: controller.pace(for: kind), stale: controller.isStale)
             }
         }

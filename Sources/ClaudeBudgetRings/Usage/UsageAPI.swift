@@ -76,10 +76,21 @@ struct UsageAPI {
             else { continue }
             windows[kind] = WindowReading(kind: kind, utilization: payload.utilization, resetsAt: resetsAt)
         }
+        // The per-model weekly limit has no top-level key, only a `limits` entry.
+        if let fable = envelope.limits.first(where: { $0.kind == "weekly_scoped" && $0.scope?.model?.display_name == "Fable" }),
+           let percent = fable.percent,
+           let resetsAt = fable.resets_at.flatMap(LenientISO8601.date(from:)) {
+            windows[.sevenDayFable] = WindowReading(kind: .sevenDayFable, utilization: percent, resetsAt: resetsAt)
+        }
         if let started = envelope.sevenDayStartedAt.flatMap(LenientISO8601.date(from:)),
            let weekly = windows[.sevenDay] {
             windows[.sevenDay] = WindowReading(kind: .sevenDay, utilization: weekly.utilization,
                                                resetsAt: weekly.resetsAt, startsAt: started)
+            // Fable's limit runs on the weekly window; share its start when the resets agree.
+            if let fable = windows[.sevenDayFable], abs(fable.resetsAt.timeIntervalSince(weekly.resetsAt)) < 60 {
+                windows[.sevenDayFable] = WindowReading(kind: .sevenDayFable, utilization: fable.utilization,
+                                                        resetsAt: fable.resetsAt, startsAt: started)
+            }
         }
         guard WindowKind.displayed.contains(where: { windows[$0] != nil }) else {
             throw UsageAPIError.unrecognisedShape
@@ -109,9 +120,23 @@ struct UsageAPI {
         let window_started_at: String?
     }
 
+    /// One entry of `limits`. Every field is optional so an odd entry can't
+    /// fail the whole array.
+    private struct Limit: Decodable {
+        struct Scope: Decodable {
+            struct Model: Decodable { let display_name: String? }
+            let model: Model?
+        }
+        let kind: String?
+        let percent: Double?
+        let resets_at: String?
+        let scope: Scope?
+    }
+
     private struct Envelope: Decodable {
         var windows: [String: WindowPayload] = [:]
         var sevenDayStartedAt: String?
+        var limits: [Limit] = []
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: AnyKey.self)
@@ -123,6 +148,10 @@ struct UsageAPI {
             if let key = AnyKey(stringValue: "seven_day_breakdown"),
                let breakdown = try? container.decode(Breakdown.self, forKey: key) {
                 sevenDayStartedAt = breakdown.window_started_at
+            }
+            if let key = AnyKey(stringValue: "limits"),
+               let entries = try? container.decode([Limit].self, forKey: key) {
+                limits = entries
             }
         }
     }

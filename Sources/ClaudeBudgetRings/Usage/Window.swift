@@ -1,19 +1,23 @@
 import Foundation
 
 /// The rolling limit windows the usage endpoint reports. Raw values are the
-/// JSON keys in the `/api/oauth/usage` response.
+/// JSON keys in the `/api/oauth/usage` response, except `sevenDayFable`, which
+/// has no top-level key and is read from the `limits` array.
 enum WindowKind: String, CaseIterable, Codable, Sendable {
     case fiveHour = "five_hour"
     case sevenDay = "seven_day"
     case sevenDaySonnet = "seven_day_sonnet"
+    case sevenDayFable = "seven_day_fable"
 
-    /// The two windows shown as rings. Sonnet is decoded but not displayed.
+    /// The two windows shown in the menu bar. Sonnet is decoded but not displayed.
     static let displayed: [WindowKind] = [.fiveHour, .sevenDay]
+    /// Rows in the panel. Fable's only appears on plans that report the limit.
+    static let panel: [WindowKind] = [.fiveHour, .sevenDay, .sevenDayFable]
 
     var nominalLength: TimeInterval {
         switch self {
         case .fiveHour: return 5 * 3600
-        case .sevenDay, .sevenDaySonnet: return 7 * 24 * 3600
+        case .sevenDay, .sevenDaySonnet, .sevenDayFable: return 7 * 24 * 3600
         }
     }
 
@@ -22,6 +26,7 @@ enum WindowKind: String, CaseIterable, Codable, Sendable {
         case .fiveHour: return "5h"
         case .sevenDay: return "7d"
         case .sevenDaySonnet: return "7d S"
+        case .sevenDayFable: return "7d F"
         }
     }
 
@@ -34,6 +39,7 @@ enum WindowKind: String, CaseIterable, Codable, Sendable {
         case .fiveHour: return "5-hour window"
         case .sevenDay: return "7-day window"
         case .sevenDaySonnet: return "7-day Sonnet"
+        case .sevenDayFable: return "7-day Fable"
         }
     }
 }
